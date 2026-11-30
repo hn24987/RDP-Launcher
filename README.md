@@ -78,7 +78,7 @@ Want the app together with instructions and the workflow file? Get the **[comple
 
 ### 2. Prepare your repository — once
 
-**Project owner:** you can use `https://github.com/hn24987/RDP-Launcher` directly with write access. **Other users:** [fork this project](https://github.com/hn24987/RDP-Launcher/fork) into your account. Then set up the following in the repository you will run:
+**First up:** [fork this project](https://github.com/hn24987/RDP-Launcher/fork) into your account. Then set up the following in the repository you will run:
 
 | What you need | What it does |
 | --- | --- |
