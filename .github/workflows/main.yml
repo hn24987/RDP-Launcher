@@ -1,325 +1,171 @@
 name: RDP
-
 run-name: rdp-app-${{ inputs.request_id || github.run_id }}
 
-
-
 on:
-
-workflow_dispatch:
-
-inputs:
-
-request_id:
-
-description: 'Optional session ID — leave empty when running manually'
-
-required: false
-
-type: string
-
-password_secret:
-
-description: 'Optional repository secret name for a custom password; leave blank to use 123456'
-
-required: false
-
-default: ''
-
-type: string
-
-duration_minutes:
-
-description: 'Session duration, 10–300 minutes'
-
-default: '60'
-
-required: true
-
-type: string
-
-
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: 'Optional session ID — leave empty when running manually'
+        required: false
+        type: string
+      password_secret:
+        description: 'Optional repository secret name for a custom password; leave blank to use 123456'
+        required: false
+        default: ''
+        type: string
+      duration_minutes:
+        description: 'Session duration, 10–300 minutes'
+        default: '60'
+        required: true
+        type: string
 
 permissions:
-
-contents: read
-
-
+  contents: read
 
 jobs:
-
-secure-rdp:
-
-runs-on: windows-latest
-
-timeout-minutes: 360
-
-steps:
-
-name: Validate configuration
-shell: pwsh
-
-env:
-
-TS_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
-
-SESSION_PASSWORD: ${{ inputs.password_secret && secrets[inputs.password_secret] || '' }}
-
-PASSWORD_SECRET_NAME: ${{ inputs.password_secret }}
-
-REQUEST_ID: ${{ inputs.request_id || github.run_id }}
-
-DURATION: ${{ inputs.duration_minutes }}
-
-run: |
-
-$ErrorActionPreference = 'Stop'
-
-if ($env:REQUEST_ID -notmatch '^[a-zA-Z0-9-]{1,64}$') { throw 'Invalid request_id.' }
-
-$minutes = 0
-
-if (-not [int]::TryParse($env:DURATION, [ref]$minutes) -or $minutes -lt 10 -or $minutes -gt 300) {
-
-throw 'duration_minutes must be 10–300.'
-
-}
-
-if (-not $env:TS_AUTH_KEY) { throw 'Missing TAILSCALE_AUTH_KEY secret.' }
-
-if ($env:PASSWORD_SECRET_NAME -and $env:PASSWORD_SECRET_NAME -notmatch '^RDP_PASSWORD(?:_[A-F0-9]{32})?$') {
-
-throw 'Invalid password secret name.'
-
-}
-
-if ($env:PASSWORD_SECRET_NAME -and -not $env:SESSION_PASSWORD) {
-
-throw 'The selected password secret is missing. Leave password_secret blank to use 123456.'
-
-}
-
-
-
-name: Install Tailscale
-shell: pwsh
-
-run: |
-
-$ErrorActionPreference = 'Stop'
-
-$installer = Join-Path $env:RUNNER_TEMP 'tailscale.msi'
-
-Invoke-WebRequest 'https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi' -OutFile $installer
-
-$signature = Get-AuthenticodeSignature $installer
-
-if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Tailscale') {
-
-throw 'Tailscale installer signature verification failed.'
-
-}
-
-$process = Start-Process msiexec.exe -ArgumentList "/i `"$installer`" /quiet /norestart" -Wait -PassThru
-
-if ($process.ExitCode -notin @(0, 3010)) { throw "Installer failed: $($process.ExitCode)" }
-
-Remove-Item $installer
-
-
-
-name: Establish Tailscale connection
-shell: pwsh
-
-env:
-
-TS_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
-
-run: |
-
-$ErrorActionPreference = 'Stop'
-
-$ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
-
-& $ts up "--auth-key=$env:TS_AUTH_KEY" "--hostname=rdp-$env:GITHUB_RUN_ID" --accept-routes=false --timeout=90s
-
-if ($LASTEXITCODE -ne 0) { throw 'Tailscale login failed. Check key expiry, reuse, approval and ACLs.' }
-
-$ip = (& $ts ip -4 | Select-Object -First 1).Trim()
-
-if ($LASTEXITCODE -ne 0 -or $ip -notmatch '^100\.') { throw 'No Tailscale IPv4 assigned.' }
-
-"TAILSCALE_IP=$ip" >> $env:GITHUB_ENV
-
-
-
-name: Configure secure RDP
-shell: pwsh
-
-env:
-
-SESSION_PASSWORD: ${{ inputs.password_secret && secrets[inputs.password_secret] || '' }}
-
-PASSWORD_SECRET_NAME: ${{ inputs.password_secret }}
-
-run: |
-
-$ErrorActionPreference = 'Stop'
-
-# Allow the password chosen by the owner on this temporary, Tailscale-only runner.
-
-$policy = Join-Path $env:RUNNER_TEMP 'rdp-password-policy.inf'
-
-@'
-
-[Unicode]
-
-Unicode=yes
-
-[Version]
-
-signature="$CHICAGO$"
-
-Revision=1
-
-[System Access]
-
-MinimumPasswordLength=0
-
-PasswordComplexity=0
-
-'@ | Set-Content -LiteralPath $policy -Encoding Unicode
-
-& secedit.exe /configure /db "$env:RUNNER_TEMP\rdp-password-policy.sdb" /cfg $policy /areas SECURITYPOLICY /quiet
-
-if ($LASTEXITCODE -ne 0) { throw 'Windows password policy could not be configured.' }
-
-$plainPassword = if ($env:PASSWORD_SECRET_NAME) { $env:SESSION_PASSWORD } else { '123456' }
-
-$password = ConvertTo-SecureString $plainPassword -AsPlainText -Force
-
-New-LocalUser -Name RDP -Password $password -AccountNeverExpires
-
-# Standard RDP user; no local administrator membership.
-
-$group = (Get-LocalGroup -SID 'S-1-5-32-555').Name
-
-Add-LocalGroupMember -Group $group -Member RDP
-
-Set-ItemProperty 'HKLM:\System\CurrentControlSet\Control\Terminal Server' fDenyTSConnections 0
-
-$rdp = 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
-
-Set-ItemProperty $rdp UserAuthentication 1
-
-Set-ItemProperty $rdp SecurityLayer 2
-
-Get-NetFirewallPortFilter | Where-Object { $_.LocalPort -eq '3389' } |
-
-Get-NetFirewallRule | Disable-NetFirewallRule
-
-New-NetFirewallRule -DisplayName RDP-Tailscale -Direction Inbound -Action Allow `
-
--Protocol TCP -LocalPort 3389 -LocalAddress $env:TAILSCALE_IP -RemoteAddress '100.64.0.0/10'
-
-Restart-Service TermService -Force
-
-$listening = $false
-
-foreach ($attempt in 1..12) {
-
-if (Get-NetTCPConnection -State Listen -LocalPort 3389 -ErrorAction SilentlyContinue) { $listening = $true; break }
-
-Start-Sleep 5
-
-}
-
-if (-not $listening) { throw 'RDP service is not listening on port 3389.' }
-
-
-
-name: Publish connection info
-shell: pwsh
-
-env:
-
-REQUEST_ID: ${{ inputs.request_id || github.run_id }}
-
-DURATION: ${{ inputs.duration_minutes }}
-
-run: |
-
-# RDP_LAUNCHER_PROTOCOL_V1 — checked by the desktop app before dispatch.
-
-Write-Host "RDP address: $env:TAILSCALE_IP"
-
-Write-Host 'Username: RDP'
-
-Write-Host 'Password: 123456 by default, or the custom password selected in the launcher.'
-
-$now = [DateTimeOffset]::UtcNow
-
-$expires = $now.AddMinutes([int]$env:DURATION).ToString('o')
-
-"SESSION_EXPIRES_AT=$expires" >> $env:GITHUB_ENV
-
-@{
-
-protocol = 1
-
-request_id = $env:REQUEST_ID
-
-run_id = $env:GITHUB_RUN_ID
-
-ip = $env:TAILSCALE_IP
-
-username = 'RDP'
-
-ready_at = $now.ToString('o')
-
-expires_at = $expires
-
-} | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP\connection.json" -Encoding utf8
-
-
-
-name: Upload connection info
-uses: actions/upload-artifact@v4
-
-with:
-
-name: rdp-connection-${{ inputs.request_id || github.run_id }}
-
-path: ${{ runner.temp }}/connection.json
-
-retention-days: 1
-
-if-no-files-found: error
-
-
-
-name: Maintain session
-shell: pwsh
-
-env:
-
-DURATION: ${{ inputs.duration_minutes }}
-
-run: |
-
-$end = [DateTimeOffset]::Parse($env:SESSION_EXPIRES_AT)
-
-while ([DateTimeOffset]::UtcNow -lt $end) { Start-Sleep 15 }
-
-
-
-name: Disconnect Tailscale
-if: always()
-
-shell: pwsh
-
-run: |
-
-$ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
-
-if (Test-Path $ts) { & $ts logout }
+  secure-rdp:
+    runs-on: windows-latest
+    timeout-minutes: 360
+    steps:
+      - name: Validate configuration
+        shell: pwsh
+        env:
+          TS_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+          SESSION_PASSWORD: ${{ inputs.password_secret && secrets[inputs.password_secret] || '' }}
+          PASSWORD_SECRET_NAME: ${{ inputs.password_secret }}
+          REQUEST_ID: ${{ inputs.request_id || github.run_id }}
+          DURATION: ${{ inputs.duration_minutes }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:REQUEST_ID -notmatch '^[a-zA-Z0-9-]{1,64}$') { throw 'Invalid request_id.' }
+          $minutes = 0
+          if (-not [int]::TryParse($env:DURATION, [ref]$minutes) -or $minutes -lt 10 -or $minutes -gt 300) {
+            throw 'duration_minutes must be 10–300.'
+          }
+          if (-not $env:TS_AUTH_KEY) { throw 'Missing TAILSCALE_AUTH_KEY secret.' }
+          if ($env:PASSWORD_SECRET_NAME -and $env:PASSWORD_SECRET_NAME -notmatch '^RDP_PASSWORD(?:_[A-F0-9]{32})?$') {
+            throw 'Invalid password secret name.'
+          }
+          if ($env:PASSWORD_SECRET_NAME -and -not $env:SESSION_PASSWORD) {
+            throw 'The selected password secret is missing. Leave password_secret blank to use 123456.'
+          }
+
+      - name: Install Tailscale
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $installer = Join-Path $env:RUNNER_TEMP 'tailscale.msi'
+          Invoke-WebRequest 'https://pkgs.tailscale.com/stable/tailscale-setup-1.82.0-amd64.msi' -OutFile $installer
+          $signature = Get-AuthenticodeSignature $installer
+          if ($signature.Status -ne 'Valid' -or $signature.SignerCertificate.Subject -notmatch 'Tailscale') {
+            throw 'Tailscale installer signature verification failed.'
+          }
+          $process = Start-Process msiexec.exe -ArgumentList "/i `"$installer`" /quiet /norestart" -Wait -PassThru
+          if ($process.ExitCode -notin @(0, 3010)) { throw "Installer failed: $($process.ExitCode)" }
+          Remove-Item $installer
+
+      - name: Establish Tailscale connection
+        shell: pwsh
+        env:
+          TS_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          & $ts up "--auth-key=$env:TS_AUTH_KEY" "--hostname=rdp-$env:GITHUB_RUN_ID" --accept-routes=false --timeout=90s
+          if ($LASTEXITCODE -ne 0) { throw 'Tailscale login failed. Check key expiry, reuse, approval and ACLs.' }
+          $ip = (& $ts ip -4 | Select-Object -First 1).Trim()
+          if ($LASTEXITCODE -ne 0 -or $ip -notmatch '^100\.') { throw 'No Tailscale IPv4 assigned.' }
+          "TAILSCALE_IP=$ip" >> $env:GITHUB_ENV
+
+      - name: Configure secure RDP
+        shell: pwsh
+        env:
+          SESSION_PASSWORD: ${{ inputs.password_secret && secrets[inputs.password_secret] || '' }}
+          PASSWORD_SECRET_NAME: ${{ inputs.password_secret }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          # Allow the password chosen by the owner on this temporary, Tailscale-only runner.
+          $policy = Join-Path $env:RUNNER_TEMP 'rdp-password-policy.inf'
+          @'
+          [Unicode]
+          Unicode=yes
+          [Version]
+          signature="$CHICAGO$"
+          Revision=1
+          [System Access]
+          MinimumPasswordLength=0
+          PasswordComplexity=0
+          '@ | Set-Content -LiteralPath $policy -Encoding Unicode
+          & secedit.exe /configure /db "$env:RUNNER_TEMP\rdp-password-policy.sdb" /cfg $policy /areas SECURITYPOLICY /quiet
+          if ($LASTEXITCODE -ne 0) { throw 'Windows password policy could not be configured.' }
+          $plainPassword = if ($env:PASSWORD_SECRET_NAME) { $env:SESSION_PASSWORD } else { '123456' }
+          $password = ConvertTo-SecureString $plainPassword -AsPlainText -Force
+          $rdpUser = New-LocalUser -Name RDP -Password $password -AccountNeverExpires
+          # RDP group membership: use well-known SIDs for any Windows language.
+          foreach ($groupSid in @('S-1-5-32-555', 'S-1-5-32-544')) {
+            Add-LocalGroupMember -SID $groupSid -Member $rdpUser
+            $membership = Get-LocalGroupMember -SID $groupSid | Where-Object { $_.SID -eq $rdpUser.SID }
+            if (-not $membership) { throw "RDP user was not added to group $groupSid." }
+          }
+          Set-ItemProperty 'HKLM:\System\CurrentControlSet\Control\Terminal Server' fDenyTSConnections 0
+          $rdp = 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
+          Set-ItemProperty $rdp UserAuthentication 1
+          Set-ItemProperty $rdp SecurityLayer 2
+          Get-NetFirewallPortFilter | Where-Object { $_.LocalPort -eq '3389' } |
+            Get-NetFirewallRule | Disable-NetFirewallRule
+          New-NetFirewallRule -DisplayName RDP-Tailscale -Direction Inbound -Action Allow `
+            -Protocol TCP -LocalPort 3389 -LocalAddress $env:TAILSCALE_IP -RemoteAddress '100.64.0.0/10'
+          Restart-Service TermService -Force
+          $listening = $false
+          foreach ($attempt in 1..12) {
+            if (Get-NetTCPConnection -State Listen -LocalPort 3389 -ErrorAction SilentlyContinue) { $listening = $true; break }
+            Start-Sleep 5
+          }
+          if (-not $listening) { throw 'RDP service is not listening on port 3389.' }
+
+      - name: Publish connection info
+        shell: pwsh
+        env:
+          REQUEST_ID: ${{ inputs.request_id || github.run_id }}
+          DURATION: ${{ inputs.duration_minutes }}
+        run: |
+          # RDP_LAUNCHER_PROTOCOL_V1 — checked by the desktop app before dispatch.
+          Write-Host "RDP address: $env:TAILSCALE_IP"
+          Write-Host 'Username: RDP'
+          Write-Host 'Account access: local administrator (UAC elevation is available).'
+          Write-Host 'Password: 123456 by default, or the custom password selected in the launcher.'
+          $now = [DateTimeOffset]::UtcNow
+          $expires = $now.AddMinutes([int]$env:DURATION).ToString('o')
+          "SESSION_EXPIRES_AT=$expires" >> $env:GITHUB_ENV
+          @{
+            protocol = 1
+            request_id = $env:REQUEST_ID
+            run_id = $env:GITHUB_RUN_ID
+            ip = $env:TAILSCALE_IP
+            username = 'RDP'
+            ready_at = $now.ToString('o')
+            expires_at = $expires
+          } | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP\connection.json" -Encoding utf8
+
+      - name: Upload connection info
+        uses: actions/upload-artifact@v4
+        with:
+          name: rdp-connection-${{ inputs.request_id || github.run_id }}
+          path: ${{ runner.temp }}/connection.json
+          retention-days: 1
+          if-no-files-found: error
+
+      - name: Maintain session
+        shell: pwsh
+        env:
+          DURATION: ${{ inputs.duration_minutes }}
+        run: |
+          $end = [DateTimeOffset]::Parse($env:SESSION_EXPIRES_AT)
+          while ([DateTimeOffset]::UtcNow -lt $end) { Start-Sleep 15 }
+
+      - name: Disconnect Tailscale
+        if: always()
+        shell: pwsh
+        run: |
+          $ts = "$env:ProgramFiles\Tailscale\tailscale.exe"
+          if (Test-Path $ts) { & $ts logout }

@@ -30,6 +30,8 @@ Set up a repository you control once, then use **Get RDP** to start future sessi
    Match any certificate prompt to the displayed session IP.
 6. Click **Stop workflow** when finished. Closing the app or clicking **Stop monitoring** does not stop GitHub Actions. Temporary runner data is lost when the session ends.
 
+New sessions created with the current workflow give the `RDP` account **local administrator** access. For software installation or system changes, choose **Run as administrator** and approve the normal Windows UAC prompt. This change applies to newly created machines; stop an older session and start a new run to receive the updated account permissions. Fork users must sync the updated `.github/workflows/main.yml` first. The existing launcher EXE works with this workflow update.
+
 To return to a session, reopen the app and click **Resume run**. You can also enter its Run ID from `https://github.com/OWNER/REPO/actions/runs/RUN_ID`. Run IDs and request IDs are kept separately per fork in `%LOCALAPPDATA%\RdpLauncher\session-v2.json`; this file contains no token or RDP password. To create another session after the old one ends, clear Run ID. If a request has an uncertain result, the app asks you to check Actions before discarding that request ID, preventing accidental duplicate launches.
 
 ## Updates and language
