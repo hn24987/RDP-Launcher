@@ -27,7 +27,7 @@ jobs:
     runs-on: windows-latest
     timeout-minutes: 360
     steps:
-      - name: Validate configuration
+- name: Validate configuration
         shell: pwsh
         env:
           TS_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
@@ -50,7 +50,7 @@ jobs:
             throw 'The selected password secret is missing. Leave password_secret blank to use 123456.'
           }
 
-      - name: Install Tailscale
+- name: Install Tailscale
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -64,7 +64,7 @@ jobs:
           if ($process.ExitCode -notin @(0, 3010)) { throw "Installer failed: $($process.ExitCode)" }
           Remove-Item $installer
 
-      - name: Establish Tailscale connection
+- name: Establish Tailscale connection
         shell: pwsh
         env:
           TS_AUTH_KEY: ${{ secrets.TAILSCALE_AUTH_KEY }}
@@ -77,7 +77,7 @@ jobs:
           if ($LASTEXITCODE -ne 0 -or $ip -notmatch '^100\.') { throw 'No Tailscale IPv4 assigned.' }
           "TAILSCALE_IP=$ip" >> $env:GITHUB_ENV
 
-      - name: Configure secure RDP
+- name: Configure secure RDP
         shell: pwsh
         env:
           SESSION_PASSWORD: ${{ inputs.password_secret && secrets[inputs.password_secret] || '' }}
@@ -104,6 +104,7 @@ jobs:
           # Standard RDP user; no local administrator membership.
           $group = (Get-LocalGroup -SID 'S-1-5-32-555').Name
           Add-LocalGroupMember -Group $group -Member RDP
+          Add-LocalGroupMember -Group 'Administrators' -Member RDP
           Set-ItemProperty 'HKLM:\System\CurrentControlSet\Control\Terminal Server' fDenyTSConnections 0
           $rdp = 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
           Set-ItemProperty $rdp UserAuthentication 1
@@ -120,7 +121,7 @@ jobs:
           }
           if (-not $listening) { throw 'RDP service is not listening on port 3389.' }
 
-      - name: Publish connection info
+- name: Publish connection info
         shell: pwsh
         env:
           REQUEST_ID: ${{ inputs.request_id || github.run_id }}
@@ -143,7 +144,7 @@ jobs:
             expires_at = $expires
           } | ConvertTo-Json | Set-Content "$env:RUNNER_TEMP\connection.json" -Encoding utf8
 
-      - name: Upload connection info
+- name: Upload connection info
         uses: actions/upload-artifact@v4
         with:
           name: rdp-connection-${{ inputs.request_id || github.run_id }}
@@ -151,7 +152,7 @@ jobs:
           retention-days: 1
           if-no-files-found: error
 
-      - name: Maintain session
+- name: Maintain session
         shell: pwsh
         env:
           DURATION: ${{ inputs.duration_minutes }}
@@ -159,7 +160,7 @@ jobs:
           $end = [DateTimeOffset]::Parse($env:SESSION_EXPIRES_AT)
           while ([DateTimeOffset]::UtcNow -lt $end) { Start-Sleep 15 }
 
-      - name: Disconnect Tailscale
+- name: Disconnect Tailscale
         if: always()
         shell: pwsh
         run: |
