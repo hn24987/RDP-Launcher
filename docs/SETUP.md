@@ -24,7 +24,10 @@ Set up a repository you control once, then use **Get RDP** to start future sessi
 2. On first launch, the app asks for a GitHub token. It validates the token and saves it as **`github-token.dat` beside the EXE**, encrypted using Windows DPAPI for your Windows account. On later launches, it loads automatically. Use **Add / change token** or **Forget token** to replace/delete it. Expired/revoked tokens still need replacing.
 3. Paste **your repository URL**, e.g. `https://github.com/YOUR-USERNAME/RDP`. Repository names may differ; the app verifies the fork network through GitHub. The source repository requires write access; unrelated/copied repositories are rejected.
 4. Choose 10–300 minutes. Optionally click **Check setup**, or click **Get RDP**, which always checks first. The app remembers your fork and restores its last run; after reopening, it automatically checks a saved fork when a token is available.
-5. Wait for the IP, then click **Copy IP** or **Open Remote Desktop**. Sign in as `.\RDP` using your selected password, or `123456` if left blank. Match any certificate prompt to the displayed session IP.
+5. Wait for the IP, then click **Copy IP** or **Open Remote Desktop**. When Windows asks for credentials, do **not** sign in with your personal Microsoft or local PC account—select **More choices → Use a different account** if Windows autofills your own account, then enter:
+   - **Username:** `RDP` (or `.\RDP`)
+   - **Password:** `123456` (or the custom password you selected)
+   Match any certificate prompt to the displayed session IP.
 6. Click **Stop workflow** when finished. Closing the app or clicking **Stop monitoring** does not stop GitHub Actions. Temporary runner data is lost when the session ends.
 
 To return to a session, reopen the app and click **Resume run**. You can also enter its Run ID from `https://github.com/OWNER/REPO/actions/runs/RUN_ID`. Run IDs and request IDs are kept separately per fork in `%LOCALAPPDATA%\RdpLauncher\session-v2.json`; this file contains no token or RDP password. To create another session after the old one ends, clear Run ID. If a request has an uncertain result, the app asks you to check Actions before discarding that request ID, preventing accidental duplicate launches.
@@ -53,68 +56,3 @@ Taildrop transfers files over Tailscale rather than publishing them as GitHub ar
 
    ```powershell
    & "$env:ProgramFiles\Tailscale\tailscale.exe" file cp "C:\Users\RDP\Desktop\report.zip" "100.100.100.100:"
-   ```
-
-4. Back in RDP Launcher on your PC, click **Receive files**, choose a local destination folder, and wait for the receive result. The app invokes `tailscale file get` against that folder; it does not need your GitHub token for this transfer.
-5. Open the received file locally and confirm it is complete **before** stopping the workflow or letting the session end. A countdown reminder does not automatically send or back up files.
-
-On Windows, the Tailscale desktop app may already save incoming files to Downloads. If the inbox is empty, check that folder first, then confirm that the remote send succeeded, that you used the local PC's address, and that both devices meet Taildrop's ownership/policy requirements. Treat incoming files as files received from another computer; only open files you recognize and intended to send.
-
-## Preflight checks
-
-Independent GitHub and local checks run in parallel. Before dispatch, the app checks:
-
-- Your fork URL uses HTTPS on github.com and targets a repository rather than a branch/file/Actions page.
-- Token authentication, repo access, writable fork membership in the `hn24987/RDP-Launcher` network, and archived/disabled status.
-- Actions enabled, `main.yml` active, and launcher-compatible workflow on the default branch.
-- Presence of **both repository secrets**. Organization/environment secrets are not checked by this version.
-- Read access to workflow runs; existing sessions are reported in the log.
-- Tailscale installed; CLI/service responsive; signed in, switched on and online. Messages distinguish signed-out, switched-off, device-approval and offline states. Use **Install Tailscale** or **Open Tailscale** to fix setup.
-- After startup: connection artifact matches its run/request, its IP is in the Tailscale range, its session has not expired, and your PC can reach TCP 3389.
-
-GitHub does not reveal secret values. Preflight cannot prove an Auth Key is still valid, ACLs allow access, devices are approved, runner quota/billing is sufficient, or all runtime policies allow execution. The runner and connection checks confirm those later. Actions write permission is confirmed by the actual dispatch, not by a read request. The app never silently repeats a dispatch after an uncertain network response.
-
-## Token storage
-
-Only encrypted token bytes are stored beside the EXE. DPAPI ties decryption to your Windows account; copying `github-token.dat` to another user or machine is not a portable login. This protects the file at rest; software running under your Windows account can still access your account's secrets. Do not upload this file with your release or commit it. It is excluded by `.gitignore` and packaging scripts. If the folder is read-only, move the app to a writable folder and retry.
-
-## Troubleshooting
-
-- **403 / missing permissions:** check PAT repository selection, permission levels, organization approval/SSO, and API limits.
-- **Workflow missing/disabled on a fork:** enable Actions in your fork and sync the updated workflow. Forking alone does not enable every workflow or copy secrets.
-- **IP appears but connection fails:** check the tailnet, device approval, ACLs/grants and TCP 3389. Use Resume run to refresh; displayed connection details reflect the last check.
-- **Expired session:** clear Run ID and launch again. A session lasts up to your chosen duration; the job has a 360-minute overall cap including setup.
-- **Saved token cannot be decrypted:** use Add / change token under the Windows account now running the app.
-
-Connection artifacts contain the IP, username and session timing, never the RDP password. On public forks, users who can read Actions may see this metadata. The EXE is unsigned; Windows SmartScreen may ask you to verify its publisher. Source is included so you can inspect and build it yourself.
-
-## Verify your download and SmartScreen
-
-The current EXE is **unsigned**. A checksum helps detect a damaged or changed download, but it does not replace a publisher signature or establish that a file is safe by itself.
-
-1. Download only from [the official Releases page](https://github.com/hn24987/RDP-Launcher/releases). Confirm that the repository owner is `hn24987` and the repository is `RDP-Launcher`.
-2. Download `SHA256.txt` from the same release. In PowerShell, calculate the hash of the file you downloaded:
-
-   ```powershell
-   Get-FileHash .\RdpLauncher.exe -Algorithm SHA256
-   ```
-
-   Compare it with the matching filename in `SHA256.txt`. For an architecture-specific EXE or ZIP, calculate that file's hash and compare its exact filename instead. Stop if the hashes differ.
-3. After verifying the source and checksum, if Windows shows **Windows protected your PC** for this download, select **More info → Run anyway** only if you trust this project and intend to run it. Some managed PCs block this action; follow your administrator's policy.
-
-Do not disable Microsoft Defender or SmartScreen globally. If the file has a malware detection rather than an unknown-publisher prompt, investigate the specific detection before running it. Source is available for inspection and self-building.
-
-## Build from source
-
-With .NET 8 SDK, from the repository root:
-
-```powershell
-dotnet run --project tests/ContractTests.csproj
-dotnet run --project tests/WindowsTokenTests/WindowsTokenTests.csproj # Windows only
-dotnet publish desktop/RdpLauncher/RdpLauncher.csproj -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -o artifacts/win-x64
-dotnet publish desktop/RdpLauncher/RdpLauncher.csproj -c Release -r win-arm64 --self-contained true -p:PublishSingleFile=true -p:IncludeNativeLibrariesForSelfExtract=true -p:EnableCompressionInSingleFile=true -p:DebugType=None -o artifacts/win-arm64
-```
-
-Or, after adding this source to your repository's default branch, open **Actions → Build Windows app → Run workflow**, then choose the **win-x64** or **win-arm64** artifact. ZIP names use the validated tag or the version in the project file. That build also runs the Windows token-storage smoke test on x64; an ARM64 cross-build is not a native ARM64 runtime test. See [CONTRIBUTING.md](../CONTRIBUTING.md) for the complete contribution and validation workflow. See [release notes](../RELEASE_NOTES.md) and the [release-writing prompt](../RELEASE_PROMPT.md).
-
-The workflow creates a standard RDP user with NLA/TLS, limits its RDP firewall rule to Tailscale addresses, publishes connection metadata before keeping the session alive, and logs out of Tailscale during cleanup. Use this temporary environment for testing in accordance with GitHub Actions and Tailscale terms.
